@@ -88,4 +88,13 @@ final class ResponseInfoTest extends TestCase
         $this->assertSame("inline; filename=\"x_; filename=_evil.html.jpg\"; filename*=UTF-8''x%22%3B%20filename%3D%22evil.html.jpg", $disposition);
         $this->assertStringContainsString("filename*=UTF-8''%D1%84%D0%BE%D1%82%D0%BE.jpg", self::headers('image/jpeg', 'фото', '.jpg')['Content-Disposition']);
     }
+
+    public function testAMimeTypeThatCantBeAHeaderIsNormalizedWithoutSandbox(): void
+    {
+        $headers = static fn (string $mime): array => ResponseInfo::parseHeaders('GET', [], ['mime' => $mime, 'name' => 'page', 'ext' => '.html', 'size' => 10], false)->getHeaders();
+        $this->assertSame('application/octet-stream', $headers("text/html\r\nX-Injected: 1\0")['Content-Type']);
+        $this->assertSame('text/html', $headers("text/html; charset=utf-8\r\n")['Content-Type']);
+        // Otherwise as sent, with its parameters
+        $this->assertSame('text/plain; charset=utf-8', $headers('text/plain; charset=utf-8')['Content-Type']);
+    }
 }

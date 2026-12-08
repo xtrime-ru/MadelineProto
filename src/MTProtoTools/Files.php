@@ -202,6 +202,27 @@ trait Files
         return new Document($this, $media, $protected);
     }
     /**
+     * Parse and validate a MIME type from an untrusted HTTP Content-Type header.
+     *
+     * @psalm-pure
+     * @psalm-taint-escape input
+     */
+    private static function parseMimeType(?string $header): ?string
+    {
+        if ($header === null) {
+            return null;
+        }
+        $mime = strtolower(trim(explode(';', $header, 2)[0]));
+        if (\strlen($mime) > 255
+            || str_contains($mime, '..')
+            || !preg_match('~^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+$~D', $mime)
+        ) {
+            return null;
+        }
+        return $mime;
+    }
+
+    /**
      * Upload file from URL.
      *
      * @param  string|FileCallbackInterface $url       URL of file
@@ -225,7 +246,7 @@ trait Files
         if (($status = $response->getStatus()) !== 200) {
             throw new Exception("Wrong status code: {$status} ".$response->getReason());
         }
-        $mime = trim(explode(';', $response->getHeader('content-type') ?? '')[0]) ?: null;
+        $mime = self::parseMimeType($response->getHeader('content-type'));
         $size = (int) ($response->getHeader('content-length') ?? $size);
         $stream = $response->getBody();
         // An interrupted upload can only be resumed if we can tell that the file did not change since.
@@ -1083,6 +1104,37 @@ trait Files
      * }
      */
     public function getDownloadInfo(mixed $messageMedia): array
+    {
+        return self::sanitizeDownloadName($this->extractDownloadInfo($messageMedia));
+    }
+    /**
+     * Make the name and extension of a file a single path component.
+     *
+     * They come from attributes the sender controls (the file name, the title and performer of an audio file,
+     * the mime type), and downloadToDir() joins them onto the directory.
+     *
+     * Some cases return the location only, for a caller that names the file itself (and is sanitized in turn).
+     *
+     * @template T of array
+     * @param T $info
+     * @return T
+     */
+    private static function sanitizeDownloadName(array $info): array
+    {
+        if (!isset($info['name'])) {
+            return $info;
+        }
+        $info['name'] = str_replace(['/', '\\', "\0"], '_', (string) $info['name']);
+        if (isset($info['ext'])) {
+            $info['ext'] = str_replace(['/', '\\', "\0"], '_', (string) $info['ext']);
+        }
+        if (trim($info['name'].($info['ext'] ?? ''), '.') === '') {
+            // '', '.', '..' and the like would name the directory itself or its parent.
+            $info['name'] = '_'.$info['name'];
+        }
+        return $info;
+    }
+    private function extractDownloadInfo(mixed $messageMedia): array
     {
         if ($messageMedia instanceof BotApiFileId) {
             $res = $this->getDownloadInfo($messageMedia->fileId);

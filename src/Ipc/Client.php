@@ -119,6 +119,7 @@ final class Client extends ClientAbstract
                 unset($arg, $arguments);
                 $arguments = $wrapper;
             }
+            unset($arg);
         }
         return parent::__call($function, $arguments);
     }

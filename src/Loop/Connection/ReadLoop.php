@@ -234,21 +234,14 @@ final class ReadLoop extends Loop
         $this->API->logger('Received payload from DC '.$this->datacenter, Logger::ULTRA_VERBOSE);
 
         try {
-            $deserialized = $this->deserialize($message_data, $message_id, !$unencrypted);
-            if ($deserialized === null) {
+            $message = $this->deserialize($message_data, $message_id, !$unencrypted);
+            if ($message === null) {
                 return null;
             }
         } finally {
             $this->API->minDatabase->reset();
         }
 
-        $message = new MTProtoIncomingMessage(
-            $this->connection,
-            $deserialized,
-            $message_id,
-            $unencrypted,
-            false
-        );
         if (isset($seq_no)) {
             $message->setSeqNo($seq_no);
         }
@@ -265,23 +258,49 @@ final class ReadLoop extends Loop
      * The other undeserializable messages are acknowledged (so they aren't resent) and dropped,
      * the rest of their container is still handled.
      *
-     * @return ?array The message, null if it was dropped.
+     * The schema issues are reported in the background: report() sends messages, maybe on this DC, whose answers
+     * only this loop reads. Waiting for it here blocked this loop until they timed out, one report after the other
+     * (they're serialized), and a reconnection waits for this loop to exit: magnaluna's main DC stayed disconnected
+     * for half an hour, its requests unsent.
+     *
+     * @return ?MTProtoIncomingMessage The message, null if it was dropped.
      */
-    private function deserialize(string $data, int $messageId, bool $encrypted, bool $fromContainer = false): ?array
+    private function deserialize(string $data, int $messageId, bool $encrypted, bool $fromContainer = false): ?MTProtoIncomingMessage
     {
         try {
-            return $this->API->getTL()->deserialize($data, ['type' => '', 'connection' => $this->connection, 'encrypted' => $encrypted]);
+            return new MTProtoIncomingMessage(
+                $this->connection,
+                $this->API->getTL()->deserialize($data, ['type' => '', 'connection' => $this->connection, 'encrypted' => $encrypted]),
+                $messageId,
+                !$encrypted,
+                $fromContainer,
+            );
         } catch (\Throwable $e) {
             Logger::log('Error during deserializing message (base64): ' .  base64_encode($data), Logger::ERROR);
             if (!$encrypted) {
-                $this->API->report("Schema issues, please report this to @danog_community: ".API::RELEASE.", $e");
+                $this->reportSchemaIssue($e);
                 throw $e;
             }
         }
         $constructor = substr($data, 0, 4);
         if ($constructor === self::RPC_RESULT && \strlen($data) >= 12) {
-            $this->API->report("Schema issues, please report this to @danog_community: ".API::RELEASE.", $e");
-            return ['_' => 'rpc_result', 'req_msg_id' => Tools::unpackSignedLong(substr($data, 4, 8)), 'result' => $e];
+            $reqMsgId = Tools::unpackSignedLong(substr($data, 4, 8));
+            if (!isset($this->connection->new_outgoing[$reqMsgId])) {
+                // The late answer to a request that was already dropped (it timed out): without it, the type of a
+                // bare result (the Vector<int> of phone.checkGroupCall) is unknown, so it can't be deserialized.
+                // Not a schema issue, and nothing waits for it: it's acknowledged as an answer to no request.
+                $this->API->logger("Could not deserialize the answer to the forgotten request $reqMsgId in DC {$this->datacenter}", Logger::VERBOSE);
+            } else {
+                $this->reportSchemaIssue($e);
+            }
+            return new MTProtoIncomingMessage(
+                $this->connection,
+                ['_' => 'rpc_result', 'req_msg_id' => $reqMsgId],
+                $messageId,
+                !$encrypted,
+                $fromContainer,
+                deserializationError: $e,
+            );
         }
         if ($constructor === self::MSG_CONTAINER && !$fromContainer && \strlen($data) >= 8) {
             $messages = [];
@@ -291,18 +310,30 @@ final class ReadLoop extends Loop
                 $innerId = Tools::unpackSignedLong(substr($data, $offset, 8));
                 $seqno = unpack('V', substr($data, $offset + 8, 4))[1];
                 $length = unpack('V', substr($data, $offset + 12, 4))[1];
-                $body = $this->deserialize(substr($data, $offset + 16, $length), $innerId, $encrypted, true);
+                $child = $this->deserialize(substr($data, $offset + 16, $length), $innerId, $encrypted, true);
                 $offset += 16 + $length;
-                if ($body !== null) {
-                    $messages []= ['_' => 'message', 'msg_id' => $innerId, 'seqno' => $seqno, 'bytes' => $length, 'body' => $body];
+                if ($child !== null) {
+                    $child->setSeqNo($seqno);
+                    $messages []= $child;
                 }
             }
-            return ['_' => 'msg_container', 'messages' => $messages];
+            return new MTProtoIncomingMessage(
+                $this->connection,
+                ['_' => 'msg_container', 'messages' => []],
+                $messageId,
+                !$encrypted,
+                false,
+                containerChildren: $messages,
+            );
         }
-        $this->API->report("Schema issues, please report this to @danog_community: ".API::RELEASE.", $e");
+        $this->reportSchemaIssue($e);
         $this->API->logger("Dropping undeserializable message $messageId from DC {$this->datacenter}", Logger::ERROR);
         $this->connection->ack_queue []= $messageId;
         return null;
+    }
+    private function reportSchemaIssue(\Throwable $e): void
+    {
+        EventLoop::queue($this->API->report(...), "Schema issues, please report this to @danog_community: ".API::RELEASE.", $e");
     }
     /**
      * Get loop name.

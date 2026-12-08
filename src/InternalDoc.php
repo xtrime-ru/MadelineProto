@@ -275,6 +275,7 @@ abstract class InternalDoc
      * Convert bot API parameters to MTProto parameters.
      *
      * @param array $arguments Arguments
+     * @psalm-taint-specialize
      */
     final public function botAPIToMTProto(array $arguments): array
     {
@@ -436,6 +437,13 @@ abstract class InternalDoc
     final public function cancelBroadcast(int $id): void
     {
         $this->wrapper->getAPI()->cancelBroadcast($id);
+    }
+    /**
+     * Cancel a login in progress and return to the initial not-logged-in state.
+     */
+    final public function cancelLogin(): void
+    {
+        $this->wrapper->getAPI()->cancelLogin();
     }
     /**
      * Close connection with client, connected via web.

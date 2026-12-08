@@ -667,6 +667,21 @@ final class MTProto implements TLCallback, LoggerGetter, SettingsGetter
     }
 
     /**
+     * The labels of a metric of this session.
+     *
+     * The registry returns the collector registered first for a name, whose labels win over the ones added: they're
+     * added to a collector registered without any, or every connection and session counted into the labels of the
+     * first one (all DCs reported as DC 2, connection 0).
+     *
+     * @param array<string, string> $labels
+     * @return array<string, string>
+     */
+    private function getPromLabels(array $labels): array
+    {
+        return $labels + ['session' => $this->getSessionName(), 'session_id' => (string) ($this->getSelf()['id'] ?? '')];
+    }
+
+    /**
      * Creates and returns a prometheus gauge.
      *
      * Returns null if prometheus stats are disabled.
@@ -684,8 +699,8 @@ final class MTProto implements TLCallback, LoggerGetter, SettingsGetter
             $namespace,
             $name,
             $help,
-            $labels + ['session' => $this->getSessionName(), 'session_id' => (string) ($this->getSelf()['id'] ?? '')],
-        );
+            [],
+        )->addLabels($this->getPromLabels($labels));
     }
 
     /**
@@ -706,8 +721,8 @@ final class MTProto implements TLCallback, LoggerGetter, SettingsGetter
             $namespace,
             $name,
             $help,
-            $labels + ['session' => $this->getSessionName(), 'session_id' => (string) ($this->getSelf()['id'] ?? '')],
-        );
+            [],
+        )->addLabels($this->getPromLabels($labels));
     }
 
     /**
@@ -729,10 +744,10 @@ final class MTProto implements TLCallback, LoggerGetter, SettingsGetter
             $namespace,
             $name,
             $help,
-            $labels + ['session' => $this->getSessionName(), 'session_id' => (string) ($this->getSelf()['id'] ?? '')],
+            [],
             $maxAgeSeconds,
             $quantiles
-        );
+        )->addLabels($this->getPromLabels($labels));
     }
 
     /**
@@ -754,9 +769,9 @@ final class MTProto implements TLCallback, LoggerGetter, SettingsGetter
             $namespace,
             $name,
             $help,
-            $labels + ['session' => $this->getSessionName(), 'session_id' => (string) ($this->getSelf()['id'] ?? '')],
+            [],
             $buckets
-        );
+        )->addLabels($this->getPromLabels($labels));
     }
 
     /**
@@ -2044,13 +2059,18 @@ final class MTProto implements TLCallback, LoggerGetter, SettingsGetter
                 Magic::$latest_release,
             ));
         }
-        if (!Magic::$hasOpenssl) {
+        // danog/MadelineCrypto does the crypto of the hot paths natively (MTProto transport, AES, hashes, factorization).
+        $nativeCrypto = \extension_loaded('madeline_crypto');
+        if (!$nativeCrypto && !Magic::$hasOpenssl) {
             $alerts[] = Alert::warning(\sprintf(Lang::$current_lang['extensionRecommended'], 'openssl'));
         }
-        if (!\extension_loaded('gmp')) {
+        if (!$nativeCrypto && !\extension_loaded('gmp')) {
             $alerts[] = Alert::warning(\sprintf(Lang::$current_lang['extensionRecommended'], 'gmp'));
         }
-        if (!\extension_loaded('uv')) {
+        // revolt-rs (the revolt extension, or compiled into danog/mongo-php-async-driver's mongodb extension)
+        // registers Revolt's classes itself, with its own native driver: ext-uv would go unused.
+        $nativeLoop = (new \ReflectionClass(EventLoop::class))->getExtensionName() !== false;
+        if (!$nativeLoop && !\extension_loaded('uv')) {
             $alerts[] = Alert::info(\sprintf(Lang::$current_lang['extensionRecommended'], 'uv'));
         }
         if (Lang::$currentPercentage !== 100) {
@@ -2301,7 +2321,7 @@ final class MTProto implements TLCallback, LoggerGetter, SettingsGetter
             $sent = false;
             foreach ($this->reportDest as $id) {
                 try {
-                    $this->methodCallAsyncRead('messages.sendMessage', ['peer' => $id, 'message' => $message, 'parse_mode' => $parseMode]);
+                    $this->methodCallAsyncRead('messages.sendMessage', ['peer' => $id, 'message' => self::normalizeReportText($message), 'parse_mode' => $parseMode]);
                     if ($file) {
                         $this->methodCallAsyncRead('messages.sendMedia', ['peer' => $id, 'media' => $file]);
                     }
@@ -2318,6 +2338,23 @@ final class MTProto implements TLCallback, LoggerGetter, SettingsGetter
             EventLoop::queue($lock->release(...));
         }
     }
+    /**
+     * Normalize error-report text sent as a Telegram message via messages.sendMessage.
+     *
+     * Strictly plain message text (scrubbed to valid UTF-8), never a file path, URL, or callable.
+     *
+     * @psalm-pure
+     * @psalm-taint-escape file
+     * @psalm-taint-escape ssrf
+     * @psalm-taint-escape callable
+     * @psalm-taint-escape url_component
+     * @psalm-taint-escape url_path
+     */
+    private static function normalizeReportText(string $message): string
+    {
+        return mb_scrub($message, 'UTF-8');
+    }
+
     /**
      * Get memory profile with memprof.
      */

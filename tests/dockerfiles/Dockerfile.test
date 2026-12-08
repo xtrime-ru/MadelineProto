@@ -9,12 +9,12 @@ USER root
 # mtg (https://github.com/9seconds/mtg), the fake TLS MTProxy of tests/danog/MadelineProto/MtProxyTest.php: here,
 # rather than downloaded from GitHub by every run of the tests (a 504 of GitHub failed them). Pinned, with the sha256
 # of the release archives (mtg publishes no checksums), as in the test.
-ENV MTG_VERSION=2.2.8
+ENV MTG_VERSION=2.3.0
 RUN set -eux; \
 	arch="$(dpkg --print-architecture)"; \
 	case "$arch" in \
-		amd64) sha256=7ef19d079d85f4e00d4f8334ec1f3f3c8718e3d0ed1f3109ea9a8673138a2102 ;; \
-		arm64) sha256=562a94dd4cafcb8f179b76cfeafb76da12747c8e230bc76235bf8746cc189644 ;; \
+		amd64) sha256=11c038ea5eeebd5d49148048975c24f7b0c4fa4c1cf4f15a2410203e2da01812 ;; \
+		arm64) sha256=86e0fc6f50bfb453b7a6e8b91497c6661a7d64a3f607828e0e42f534d795ac5a ;; \
 		*) echo "No mtg build for $arch"; exit 1 ;; \
 	esac; \
 	curl -fsSL --retry 5 -o /tmp/mtg.tar.gz "https://github.com/9seconds/mtg/releases/download/v$MTG_VERSION/mtg-$MTG_VERSION-linux-$arch.tar.gz"; \
@@ -24,26 +24,30 @@ RUN set -eux; \
 	rm -rf /tmp/mtg.tar.gz "/tmp/mtg-$MTG_VERSION-linux-$arch"; \
 	mtg --version
 
-# The event loop drivers of Revolt whose extensions the published image doesn't have (it only has ext-uv, Revolt's
-# default): ext-ev (EvDriver) and ext-event (EventDriver), which Revolt prefers to PHP's own stream_select driver but
-# not to ext-uv's, so the full tests still run with UvDriver: tests/test.sh phpunit-light picks the driver with
-# MADELINE_EVENT_LOOP.
+# The event loop drivers of revolt/event-loop whose extensions the published image doesn't have (it runs on revolt-rs,
+# the native event loop of danog/mongo-php-async-driver, which replaces them): ext-ev (EvDriver), ext-event
+# (EventDriver) and ext-uv (UvDriver, with libuv >= 1.45: bookworm's 1.44 ran the due timers before polling in
+# uv_run(UV_RUN_ONCE), then blocked with nothing left to wake it while a handle stayed active; trixie's is 1.50).
+# tests/test.sh phpunit-light picks the event loop with MADELINE_EVENT_LOOP, leaving out the mongodb extension for
+# revolt/event-loop's drivers; the full tests run on revolt-rs.
 # ext-event is built with its sockets support (the default of its configure, as distributions build it), so it needs
-# ext-sockets (bundled with PHP, so of its version), which the image doesn't have, loaded before it: hence the order
-# of the extension lines.
+# ext-sockets, which the image doesn't have, loaded before it: bundled with PHP, it's installed with docker-library's
+# docker-php-ext-install (PIE refuses bundled extensions), enabled by docker-php-ext-sockets.ini, which PHP loads
+# before event-loop-drivers.ini.
 # The sources are downloaded from the GitHub API, whose anonymous rate limit (60 requests per hour per IP) the CI's
 # runners share: the CI passes its token as the github_token secret (optional).
 RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN \
 	set -eux; \
 	apt-get update; \
 	apt-get install -y --no-install-recommends autoconf dpkg-dev file g++ gcc libc-dev make pkg-config re2c \
-		libevent-dev libssl-dev; \
-	for package in php/sockets osmanov/pecl-ev:1.2.4 osmanov/pecl-event:3.2.0; do \
+		libevent-dev libssl-dev libuv1-dev; \
+	docker-php-ext-install sockets; \
+	for package in osmanov/pecl-ev:1.3.1 osmanov/pecl-event:3.2.0 amphp/uv:0.3.1; do \
 		pie install --no-interaction --skip-enable-extension "$package"; \
 	done; \
-	printf 'extension=sockets\nextension=ev\nextension=event\n' > "$PHP_INI_DIR/conf.d/event-loop-drivers.ini"; \
+	printf 'extension=ev\nextension=event\nextension=uv\n' > "$PHP_INI_DIR/conf.d/event-loop-drivers.ini"; \
 	rm -rf /root/.composer/cache; \
 	apt-get dist-clean; \
-	php -r 'foreach (["sockets", "ev", "event"] as $ext) { if (!extension_loaded($ext)) { exit(1); } }'
+	php -r 'foreach (["sockets", "ev", "event", "uv"] as $ext) { if (!extension_loaded($ext)) { exit(1); } }'
 
 USER madeline:madeline

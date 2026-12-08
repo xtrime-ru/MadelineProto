@@ -59,7 +59,7 @@
         "bacon/bacon-qr-code": "^3.1.1",
         "nikic/php-parser": "^5.9.0",
         "revolt/event-loop": "^1.0.9",
-        "danog/async-orm": "^1.2.1",
+        "danog/async-orm": "^1.3.0",
         "danog/telegram-entities": "^1.1.1",
         "danog/better-prometheus": "^0.1.1",
         "amphp/http-server": "^3.4.6",
@@ -98,7 +98,6 @@
         "symfony/yaml": "^6.4.45",
         "dg/bypass-finals": "dev-master",
         "brianium/paratest": "^6.11.1",
-        "vimeo/psalm": "dev-master",
         "sebastian/diff": "^4.0.6"
     },
     "suggest": {
@@ -107,7 +106,8 @@
         "ext-pdo": "Install the pdo extension to store session data on MySQL",
         "ext-openssl": "Install the openssl extension for faster crypto",
         "ext-sodium": "Install the sodium extension for faster crypto",
-        "ext-uv": "Install the uv extension to greatly speed up MadelineProto!",
+        "ext-uv": "Install the uv extension to greatly speed up MadelineProto (not needed with revolt-rs: the revolt extension, or danog/mongo-php-async-driver)!",
+        "ext-mongodb": "Install danog/mongo-php-async-driver (pie install danog/mongo-php-async-driver) to store session data on MongoDB, with async queries; it also replaces Revolt with its native event loop (revolt-rs)",
         "ext-gmp": "Install the gmp extension to speed up authorization",
         "ext-bcmath": "Install the bcmath extension to speed up authorization",
         "ext-sockets": "Install the sockets extension on Windows to use UNIX sockets for IPC (otherwise TCP on 127.0.0.1 is used, which any local user can connect to)"
@@ -154,7 +154,10 @@
             "@paratest-light"
         ],
         "cs-fix": "PHP_CS_FIXER_IGNORE_ENV=1 php -d pcre.jit=0 vendor/bin/php-cs-fixer fix -v",
-        "psalm": "psalm --no-cache --threads=10",
+        "psalm": [
+            "Composer\\Config::disableProcessTimeout",
+            "psalm --no-cache --threads=auto"
+        ],
         "docs": "php tools/build_docs.php",
         "fuzz": "php tools/fuzzer.php",
         "file_ref_map": "php tools/gen_filerefmap.php",
